@@ -633,8 +633,8 @@ window.openToolsModal = function() {
 const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-/* Seed values supplied with the 2026 report; editable in the UI (stored per year in this browser). */
-const ANNUAL_SEEDS = { 2026: { reportedTotalSpent: 6410.50 } };
+/* Optional per-year overrides come from user edits in localStorage/cloud (never hardcode fake spent totals). */
+const ANNUAL_SEEDS = {};
 
 function getAnnualOverrides(year) {
   try { return JSON.parse(localStorage.getItem('btc-annual-' + year) || '{}') || {}; } catch (e) { return {}; }
@@ -668,15 +668,25 @@ function computeAnnualLedger({ opening = 0, months = [], adjustments = {}, repor
     return { ...m, inflow, expenses, net, adjustment, beginning, ending, reportedBeginning: m.reportedBeginning ?? null, reconDiff: null };
   });
 
-  // Reconciliation: where the typed (reported) beginning does not continue from the prior reported beginning + net.
+  // Reconciliation: where the typed (reported) beginning does not continue from the prior reported/expected chain.
   const recon = [];
-  rows.forEach((r, i) => {
-    const p = rows[i - 1];
-    if (!p || r.reportedBeginning == null || p.reportedBeginning == null) return;
-    const expected = round2(p.reportedBeginning + p.net);
-    r.reconDiff = round2(r.reportedBeginning - expected);
-    if (r.reconDiff !== 0) recon.push({ ym: r.ym, month: r.fullName, reported: r.reportedBeginning, expected, diff: r.reconDiff });
-  });
+  if (rows.length) {
+    let repRunning = rows[0].reportedBeginning != null ? rows[0].reportedBeginning : rows[0].beginning;
+    rows.forEach((r, i) => {
+      if (i === 0) {
+        repRunning = round2(repRunning + r.net);
+        return;
+      }
+      if (r.reportedBeginning != null) {
+        const expected = repRunning;
+        r.reconDiff = round2(r.reportedBeginning - expected);
+        if (r.reconDiff !== 0) recon.push({ ym: r.ym, month: r.fullName, reported: r.reportedBeginning, expected, diff: r.reconDiff });
+        repRunning = round2(r.reportedBeginning + r.net);
+      } else {
+        repRunning = round2(repRunning + r.net);
+      }
+    });
+  }
 
   const sumOf = k => round2(rows.reduce((a, r) => a + (r[k] || 0), 0));
   const totals = {
@@ -728,7 +738,7 @@ function getAnnualBreakdown(year) {
   const inputs = [];
   for (let mo = 1; mo <= 12; mo++) {
     const ym = `${y}-${String(mo).padStart(2, '0')}`;
-    const mApproved = S.transactions.filter(t => t.status !== 'void' && t.date.startsWith(ym));
+    const mApproved = S.transactions.filter(t => t.status !== 'void' && t.date && t.date.startsWith(ym));
     const mInc = mApproved.filter(t => t.type === 'income');
     const mExp = mApproved.filter(t => t.type === 'expense');
     const begEntries = mInc.filter(isBeginningTx);
@@ -748,8 +758,12 @@ function getAnnualBreakdown(year) {
       hasData: mApproved.length > 0
     });
   }
-  // Opening balance: January's typed beginning (the only typed beginning that is used), else carried from prior years.
-  const opening = inputs[0].reportedBeginning != null ? inputs[0].reportedBeginning : getCarriedBeginningBalance(`${y}-01`);
+  // Opening balance: January's typed beginning, else carried from prior years, else first active month's typed beginning (mid-year start).
+  const hasPriorGen = S.transactions.some(t => t.status !== 'void' && t.date && t.date < `${y}-01-01` && !isAllowanceInc(t) && !isAllowanceExp(t));
+  const firstActive = inputs.find(m => m.hasData);
+  const opening = inputs[0].reportedBeginning != null
+    ? inputs[0].reportedBeginning
+    : (hasPriorGen ? getCarriedBeginningBalance(`${y}-01`) : (firstActive && firstActive.reportedBeginning != null ? firstActive.reportedBeginning : 0));
   const L = computeAnnualLedger({ opening, months: inputs, adjustments: ov.adjustments || {}, reportedTotalSpent });
 
   const months = L.rows.map(r => ({
@@ -1891,7 +1905,7 @@ window.printReport = function() {
   const prevTitle = document.title;
   if (view === 'reports') {
     if (isAnnual) {
-      const years = [...new Set([...S.transactions.map(t => t.date.slice(0, 4)), String(new Date().getFullYear())])].sort().reverse();
+      const years = [...new Set([...S.transactions.map(t => (t.date || '').slice(0, 4)).filter(yr => /^\d{4}$/.test(yr)), String(new Date().getFullYear())])].sort().reverse();
       const y = reportYear || years[0] || String(new Date().getFullYear());
       document.title = `BTC Youth - Annual Financial Summary ${y}`;
     } else {
@@ -1907,12 +1921,15 @@ window.printReport = function() {
 
 function csv() {
   if (view === 'reports' && reportMode === 'annual') {
-    const years = [...new Set([...S.transactions.map(t => t.date.slice(0, 4)), String(new Date().getFullYear())])].sort().reverse();
+    const years = [...new Set([...S.transactions.map(t => (t.date || '').slice(0, 4)).filter(yr => /^\d{4}$/.test(yr)), String(new Date().getFullYear())])].sort().reverse();
     const y = reportYear || years[0] || String(new Date().getFullYear());
     const annual = getAnnualBreakdown(y);
     const sig = getSignatories();
+    const includeOther = annual.totalOtherIn > 0;
     const includeAdj = annual.showAdj || Math.abs(annual.totalAdjustments) > 0.005;
-    const hdr = ['Month', 'Beg. Youth Fund', 'Friday Offerings', 'Joint Fellowship', 'Youth Inflow', 'General Exp.', 'Youth Fund Net'];
+    const hdr = ['Month', 'Beg. Youth Fund', 'Friday Offerings', 'Joint Fellowship'];
+    if (includeOther) hdr.push('Other Inflow');
+    hdr.push('Youth Inflow', 'General Exp.', 'Youth Fund Net');
     if (includeAdj) hdr.push('Adjustment');
     hdr.push('Ending Youth Fund', 'Allowance In', 'Allowance Out', 'Balance', 'Remaining');
 
@@ -1930,11 +1947,14 @@ function csv() {
           m.fullName + (m.flagged ? ' [FLAGGED >2x Avg]' : ''),
           m.begCash.toFixed(2),
           m.fridayOfferings.toFixed(2),
-          m.jointFellowship.toFixed(2),
+          m.jointFellowship.toFixed(2)
+        ];
+        if (includeOther) r.push((m.otherInflow || 0).toFixed(2));
+        r.push(
           m.totalInflow.toFixed(2),
           m.generalExpenses ? (-m.generalExpenses).toFixed(2) : '0.00',
           m.monthlyNet.toFixed(2)
-        ];
+        );
         if (includeAdj) r.push((m.adjustment || 0).toFixed(2));
         r.push(
           m.endingCash.toFixed(2),
@@ -1950,11 +1970,14 @@ function csv() {
           `TOTAL FOR ${y}`,
           annual.openingBalance.toFixed(2),
           annual.totalFriday.toFixed(2),
-          annual.totalJF.toFixed(2),
+          annual.totalJF.toFixed(2)
+        ];
+        if (includeOther) tot.push(annual.totalOtherIn.toFixed(2));
+        tot.push(
           annual.totalInflowYear.toFixed(2),
           annual.totalGeneralExpenses ? (-annual.totalGeneralExpenses).toFixed(2) : '0.00',
           annual.totalNetOfYear.toFixed(2)
-        ];
+        );
         if (includeAdj) tot.push(annual.totalAdjustments.toFixed(2));
         tot.push(
           annual.finalEndingCash.toFixed(2),
@@ -1998,6 +2021,7 @@ function csv() {
       [`Total Inflows for ${y}`, annual.totalInflowYear.toFixed(2)],
       [`Total Expenses for ${y}`, annual.totalExpensesYear ? (-annual.totalExpensesYear).toFixed(2) : '0.00'],
       ['TOTAL NET OF THE YEAR', annual.totalNetOfYear.toFixed(2)],
+      ...(Math.abs(annual.totalAdjustments) > 0.005 ? [['Adjustments', annual.totalAdjustments.toFixed(2)]] : []),
       ['Closing Balance', annual.finalEndingCash.toFixed(2)],
       [],
       ['Monthly Allowance Status', 'Amount'],
@@ -2853,7 +2877,7 @@ const views = {
     const curYear = new Date().getFullYear();
 
     // Available years
-    const years = [...new Set([...S.transactions.map(t => t.date.slice(0, 4)), String(curYear)])].sort().reverse();
+    const years = [...new Set([...S.transactions.map(t => (t.date || '').slice(0, 4)).filter(yr => /^\d{4}$/.test(yr)), String(curYear)])].sort().reverse();
     const selYear = reportYear || (years[0] || String(curYear));
 
     // Available months
@@ -3194,6 +3218,7 @@ const views = {
     const annual = getAnnualBreakdown(selYear);
     const isNetOk = annual.totalNetOfYear >= 0;
     const showAdj = annual.showAdj;
+    const showOther = annual.totalOtherIn > 0;
     const sgn = n => n > 0 ? 'pos' : n < 0 ? 'neg' : '';
     const inp = (val, handler, w, printText) => `<input type="text" inputmode="decimal" class="annual-inp" style="width:${w || 88}px" value="${val == null ? '' : val}" placeholder="0.00" onchange="${handler}(this.value)"><span class="print-only-val">${esc(printText != null ? printText : (val == null || val === '' ? '—' : money(val)))}</span>`;
 
@@ -3235,7 +3260,7 @@ const views = {
         <div class="card stat" style="border-color:rgba(52,211,153,.35);background:linear-gradient(135deg,rgba(52,211,153,.08),rgba(34,211,238,.04))">
           <span>🏢 Youth Offerings Inflow (${selYear})</span>
           <strong class="pos">${money(annual.totalInflowYear)}</strong>
-          <div class="mute" style="font-size:11px;margin-top:4px">Friday + Joint Fellowship (excl. Allowance)</div>
+          <div class="mute" style="font-size:11px;margin-top:4px">${showOther ? 'Friday + Joint Fellowship + Other' : 'Friday + Joint Fellowship'} (excl. Allowance)</div>
         </div>
 
         <div class="card stat" style="border-color:rgba(251,113,133,.35);background:linear-gradient(135deg,rgba(251,113,133,.08),rgba(244,63,94,.04))">
@@ -3287,6 +3312,7 @@ const views = {
                 <th style="min-width:95px">Beg. Youth Fund</th>
                 <th style="min-width:90px">Friday Offerings</th>
                 <th style="min-width:90px">Joint Fellowship</th>
+                ${showOther ? '<th style="min-width:90px">Other Inflow</th>' : ''}
                 <th style="min-width:90px;color:var(--ok)">Youth Inflow</th>
                 <th style="min-width:90px;color:var(--bad)">General Exp.</th>
                 <th style="min-width:100px;font-weight:700">Youth Fund Net</th>
@@ -3305,6 +3331,7 @@ const views = {
                     <td>${money(m.begCash)}</td>
                     <td>${money(m.fridayOfferings)}</td>
                     <td>${money(m.jointFellowship)}</td>
+                    ${showOther ? `<td>${money(m.otherInflow)}</td>` : ''}
                     <td class="pos" style="font-weight:600">${money(m.totalInflow)}</td>
                     <td class="${m.generalExpenses ? 'neg' : ''}" style="font-weight:600">${m.generalExpenses ? '-' + money(m.generalExpenses) : money(0)}</td>
                     <td class="${sgn(m.monthlyNet)}" style="font-weight:700">${signedMoney(m.monthlyNet)}</td>
@@ -3323,6 +3350,7 @@ const views = {
                 <td>${money(annual.openingBalance)}</td>
                 <td>${money(annual.totalFriday)}</td>
                 <td>${money(annual.totalJF)}</td>
+                ${showOther ? `<td>${money(annual.totalOtherIn)}</td>` : ''}
                 <td class="pos" style="font-weight:800">${money(annual.totalInflowYear)}</td>
                 <td class="${annual.totalGeneralExpenses ? 'neg' : ''}" style="font-weight:800">${annual.totalGeneralExpenses ? '-' + money(annual.totalGeneralExpenses) : money(0)}</td>
                 <td class="${sgn(annual.totalNetOfYear)}" style="font-weight:800;font-size:15px;background:rgba(52,211,153,.15)">${signedMoney(annual.totalNetOfYear)}</td>
@@ -3356,6 +3384,9 @@ const views = {
             <div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);padding-top:6px;font-size:14px;font-weight:800">
               <span>TOTAL NET OF THE YEAR:</span><span class="${sgn(annual.totalNetOfYear)}">${signedMoney(annual.totalNetOfYear)}</span>
             </div>
+            ${Math.abs(annual.totalAdjustments) > 0.005 ? `<div style="display:flex;justify-content:space-between;margin-top:4px;font-size:13px">
+              <span>Adjustments:</span><b>${signedMoney(annual.totalAdjustments)}</b>
+            </div>` : ''}
             <div style="display:flex;justify-content:space-between;margin-top:4px;font-size:13px">
               <span>Closing Balance:</span><b>${money(annual.finalEndingCash)}</b>
             </div>
@@ -3447,7 +3478,7 @@ function render() {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === view));
   $('#page-title').textContent = { monthly: 'Monthly Sheet', dashboard: 'Dashboard', transactions: 'Transactions', events: 'Events & Budgets', members: 'Members', reports: 'Reports' }[view] || 'BTC Youth';
   $('#currency').value = S.currency;
-  const years = [...new Set([...S.transactions.map(t => t.date.slice(0, 4)), String(new Date().getFullYear())])].sort().reverse();
+  const years = [...new Set([...S.transactions.map(t => (t.date || '').slice(0, 4)).filter(yr => /^\d{4}$/.test(yr)), String(new Date().getFullYear())])].sort().reverse();
   const yrSel = $('#year-select');
   if (yrSel) {
     yrSel.innerHTML = '<option value="all">All years</option>' + years.map(y => `<option ${y === period ? 'selected' : ''}>${y}</option>`).join('');
@@ -3500,7 +3531,7 @@ function render() {
   on('#new-member', 'onclick', () => memberForm());
   on('#excel-btn', 'onclick', () => {
     if (typeof window.exportExcel === 'function') {
-      const years = [...new Set([...S.transactions.map(t => t.date.slice(0, 4)), String(new Date().getFullYear())])].sort().reverse();
+      const years = [...new Set([...S.transactions.map(t => (t.date || '').slice(0, 4)).filter(yr => /^\d{4}$/.test(yr)), String(new Date().getFullYear())])].sort().reverse();
       window.exportExcel({
         mode: reportMode,
         ym: reportMonth || getActiveMonth(),

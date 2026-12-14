@@ -16,9 +16,9 @@
       const s = m[k] ||= { begin: 0, hasBegin: false, offer: 0, genExp: 0, alloc: 0, allowExp: 0 };
       if (t.type === 'income') {
         if (isAllowanceInc(t)) s.alloc += t.amount;
-        else if (t.category === 'Beginning Balance') { s.begin += t.amount; s.hasBegin = true; }
+        else if (typeof isBeginningTx === 'function' ? isBeginningTx(t) : t.category === 'Beginning Balance') { s.begin += t.amount; s.hasBegin = true; }
         else s.offer += t.amount;
-      } else if (t.status === 'approved' || !t.status) {
+      } else {
         if (isAllowanceExp(t)) s.allowExp += t.amount; else s.genExp += t.amount;
       }
     });
@@ -358,18 +358,28 @@
   function addStyledAnnualSheet(wb, selYear) {
     const annual = getAnnualBreakdown(selYear);
     const sig = getSignatories();
+    const includeOther = annual.totalOtherIn > 0;
     const includeAdj = annual.showAdj || Math.abs(annual.totalAdjustments) > 0.005;
-    const hdr = ['Month', 'Beg. Youth Fund', 'Friday Offerings', 'Joint Fellowship', 'Youth Inflow', 'General Exp.', 'Youth Fund Net'];
+    const hdr = ['Month', 'Beg. Youth Fund', 'Friday Offerings', 'Joint Fellowship'];
+    if (includeOther) hdr.push('Other Inflow');
+    const inflowIdx = hdr.length;
+    hdr.push('Youth Inflow', 'General Exp.', 'Youth Fund Net');
+    const expIdx = inflowIdx + 1;
+    const netIdx = inflowIdx + 2;
+    const adjIdx = includeAdj ? hdr.length : -1;
     if (includeAdj) hdr.push('Adjustment');
+    const endIdx = hdr.length;
     hdr.push('Ending Youth Fund', 'Allowance In', 'Allowance Out', 'Balance', 'Remaining');
     const colCount = hdr.length;
-    const allowStartCol = includeAdj ? 10 : 9;
+    const allowStartCol = endIdx + 2;
 
     const ws = wb.addWorksheet(`Annual Summary ${selYear}`.slice(0, 31), {
       views: [{ showGridLines: false }],
       pageSetup: { paperSize: 1, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.35, right: 0.35, top: 0.35, bottom: 0.35, header: 0.2, footer: 0.2 } }
     });
-    const widths = [15, 14, 13, 13, 14, 14, 14];
+    const widths = [15, 14, 13, 13];
+    if (includeOther) widths.push(13);
+    widths.push(14, 14, 14);
     if (includeAdj) widths.push(13);
     widths.push(15, 13, 13, 13, 14);
     ws.columns = widths.map(w => ({ width: w }));
@@ -413,21 +423,23 @@
 
     // 12 Month Rows
     annual.months.forEach(m => {
-      const vals = [m.fullName + (m.flagged ? ' ⚠' : ''), m.begCash, m.fridayOfferings, m.jointFellowship, m.totalInflow, m.generalExpenses ? -m.generalExpenses : 0, m.monthlyNet];
+      const vals = [m.fullName + (m.flagged ? ' ⚠' : ''), m.begCash, m.fridayOfferings, m.jointFellowship];
+      if (includeOther) vals.push(m.otherInflow || 0);
+      vals.push(m.totalInflow, m.generalExpenses ? -m.generalExpenses : 0, m.monthlyNet);
       if (includeAdj) vals.push(m.adjustment || 0);
       vals.push(m.endingCash, m.allowanceIn, m.allowanceSpentRaw == null ? '' : Number(m.allowanceSpentRaw), m.allowanceLeft == null ? '—' : m.allowanceLeft, m.allowanceRemaining);
       const row = ws.getRow(rowIdx);
       vals.forEach((v, i) => {
         const cell = row.getCell(i + 1);
         cell.value = v;
-        const isNetCol = i === 6;
-        const isAdjCol = includeAdj && i === 7;
+        const isNetCol = i === netIdx;
+        const isAdjCol = includeAdj && i === adjIdx;
         let color = C.ink;
-        if (i === 4) color = C.green;
-        if (i === 5 && m.generalExpenses) color = C.red;
+        if (i === inflowIdx) color = C.green;
+        if (i === expIdx && m.generalExpenses) color = C.red;
         if (isNetCol) color = m.monthlyNet > 0 ? C.green : m.monthlyNet < 0 ? C.red : C.ink;
         if (i + 1 === colCount) color = m.allowanceRemaining < 0 ? C.red : C.teal;
-        cell.font = F({ size: 9.5, bold: i === 0 || isNetCol || i === 4 || i + 1 === colCount, color });
+        cell.font = F({ size: 9.5, bold: i === 0 || isNetCol || i === inflowIdx || i + 1 === colCount, color });
         if (typeof v === 'number') {
           cell.numFmt = (isNetCol || isAdjCol) ? SIGN_FMT : CUR_FMT;
           cell.alignment = { horizontal: 'right', vertical: 'middle' };
@@ -444,19 +456,21 @@
     });
 
     // Total Row
-    const totVals = [`TOTAL FOR ${selYear}`, annual.openingBalance, annual.totalFriday, annual.totalJF, annual.totalInflowYear, annual.totalGeneralExpenses ? -annual.totalGeneralExpenses : 0, annual.totalNetOfYear];
+    const totVals = [`TOTAL FOR ${selYear}`, annual.openingBalance, annual.totalFriday, annual.totalJF];
+    if (includeOther) totVals.push(annual.totalOtherIn);
+    totVals.push(annual.totalInflowYear, annual.totalGeneralExpenses ? -annual.totalGeneralExpenses : 0, annual.totalNetOfYear);
     if (includeAdj) totVals.push(annual.totalAdjustments);
     totVals.push(annual.finalEndingCash, annual.totalAllocIn, annual.totalAllowanceSpent, annual.allowanceLeftYear, annual.allowanceLeftYear);
     const tRow = ws.getRow(rowIdx);
     totVals.forEach((v, i) => {
       const cell = tRow.getCell(i + 1);
       cell.value = v;
-      const isNetCol = i === 6;
-      const isAdjCol = includeAdj && i === 7;
+      const isNetCol = i === netIdx;
+      const isAdjCol = includeAdj && i === adjIdx;
       let color = C.ink;
       if (i === 0) color = C.teal;
-      if (i === 4 || i === (includeAdj ? 8 : 7)) color = C.green;
-      if (i === 5 && annual.totalGeneralExpenses) color = C.red;
+      if (i === inflowIdx || i === endIdx) color = C.green;
+      if (i === expIdx && annual.totalGeneralExpenses) color = C.red;
       if (isNetCol) color = annual.totalNetOfYear >= 0 ? C.green : C.red;
       if (i + 1 === colCount) color = annual.allowanceLeftYear >= 0 ? C.teal : C.red;
       cell.font = F({ size: 10, bold: true, color });
@@ -548,6 +562,11 @@
         tr.getCell(4).alignment = { horizontal: 'right', vertical: 'middle' };
         tr.height = 18;
         rowIdx++;
+      } else {
+        ws.mergeCells(rowIdx, 1, rowIdx, colCount);
+        ws.getRow(rowIdx).getCell(1).value = '✔ Reported beginning balances agree with the computed chain.';
+        ws.getRow(rowIdx).getCell(1).font = F({ size: 9.5, color: C.green });
+        ws.getRow(rowIdx++).height = 17;
       }
       ws.mergeCells(rowIdx, 1, rowIdx, colCount);
       ws.getRow(rowIdx).getCell(1).value = `Documented adjustments: ${signedMoney(annual.reconSummary.adjustments)}   |   Total unexplained difference: ${signedMoney(annual.reconSummary.unexplained)}`;
@@ -602,6 +621,9 @@
       lValFont: { bold: true, size: 10, color: annual.totalNetOfYear >= 0 ? C.green : C.red },
       lFmt: SIGN_FMT
     });
+    if (Math.abs(annual.totalAdjustments) > 0.005) {
+      putSummaryPair('Adjustments', annual.totalAdjustments, '', '', { lFmt: SIGN_FMT });
+    }
     putSummaryPair('Closing Balance', annual.finalEndingCash, '', '');
     const sumEnd = rowIdx - 1;
     for (let rr = sumStart; rr <= sumEnd; rr++) {
@@ -710,7 +732,7 @@
   window.exportExcel = async function (opts) {
     const allLive = live().sort((a, b) => a.date.localeCompare(b.date));
     const curYear = String(new Date().getFullYear());
-    const years = [...new Set([...allLive.map(t => t.date.slice(0, 4)), curYear])].sort().reverse();
+    const years = [...new Set([...allLive.map(t => (t.date || '').slice(0, 4)).filter(yr => /^\d{4}$/.test(yr)), curYear])].sort().reverse();
     const activeMode = (opts && opts.mode) || (typeof view !== 'undefined' && view === 'reports' && typeof reportMode !== 'undefined' ? reportMode : 'annual');
     const selYear = (opts && opts.year) || (typeof reportYear !== 'undefined' && reportYear) || years[0] || curYear;
     const selYm = (opts && opts.ym) || (typeof reportMonth !== 'undefined' && reportMonth) || (typeof getActiveMonth === 'function' ? getActiveMonth() : `${selYear}-01`);
@@ -742,7 +764,7 @@
           const shortM = new Date(+ym.slice(0, 4), +ym.slice(5, 7) - 1, 1).toLocaleDateString('en-US', { month: 'short' });
           addStyledMonthlySheet(wb, ym, `${shortM} ${selYear}`);
         });
-        addTransactionsSheet(wb, `Transactions ${selYear}`, yearTxs.length ? yearTxs : allLive);
+        addTransactionsSheet(wb, `Transactions ${selYear}`, yearTxs);
       }
 
       const buf = await wb.xlsx.writeBuffer();

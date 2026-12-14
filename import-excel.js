@@ -248,7 +248,7 @@
     }
 
     // 6. Right-side Monthly Allowance block (columns >= 12)
-    let allowStart = -1, allowCol = -1;
+    let allowStart = -1, allowCol = -1, fallbackLessRow = -1;
     for (let r = 0; r < rows.length; r++) {
       const row = rows[r] || [];
       for (let c = 12; c < row.length; c++) {
@@ -257,9 +257,31 @@
       }
       if (allowStart >= 0) break;
     }
+    if (allowStart < 0) {
+      for (let r = 0; r < rows.length; r++) {
+        const row = rows[r] || [];
+        for (let c = 12; c < row.length; c++) {
+          const s = strVal(row[c]).toLowerCase();
+          if (s.includes('less') && (s.includes('expense') || s.includes('expence'))) {
+            fallbackLessRow = r;
+            allowCol = c;
+            for (let up = Math.max(0, r - 3); up <= r; up++) {
+              if (numsInRow(up, c, (rows[up] || []).length - 1).length) {
+                allowStart = up;
+                break;
+              }
+            }
+            break;
+          }
+        }
+        if (fallbackLessRow >= 0) break;
+      }
+    }
     if (allowStart >= 0) {
       let inAllowExp = false;
       let allowAllocAdded = false;
+      let allowAllocAmt = 0;
+      let allowExpSum = 0;
       const maxR = Math.min(rows.length, allowStart + 18);
       for (let r = allowStart; r < maxR; r++) {
         const row = rows[r] || [];
@@ -272,13 +294,15 @@
         if (!nums.length) continue;
         const amt = nums[nums.length - 1].val;
 
-        if (!inAllowExp) {
+        const isPreLessFallbackExp = fallbackLessRow >= 0 && allowAllocAdded && r > allowStart && r < fallbackLessRow;
+        if (!inAllowExp && !isPreLessFallbackExp) {
           if (!allowAllocAdded && (rightText.includes('monthly') || rightText.includes('total') || rightText.includes('cash on hand') || r === allowStart)) {
             allowAllocAdded = true;
+            allowAllocAmt = amt;
             entries.push({ type: 'income', fund: 'allowance', date: `${ym}-01`, amount: amt, category: AL, notes: 'Monthly Allowance from Church', sheet: sheetName });
           }
         } else {
-          // Expense from allowance
+          // Expense from allowance (skip summary/net formula row like Net = Alloc - Exp when no description is present)
           const descParts = [];
           for (let c = allowCol; c < row.length; c++) {
             const cell = row[c];
@@ -287,6 +311,10 @@
               if (s && isNaN(numVal(s)) && !/less.*expen/i.test(s)) descParts.push(s);
             }
           }
+          if (!descParts.length && allowExpSum > 0 && Math.abs(amt - (allowAllocAmt - allowExpSum)) < 0.01) {
+            break;
+          }
+          allowExpSum += amt;
           const desc = descParts.join(' - ') || 'Monthly Allowance Expense';
           entries.push({ type: 'expense', fund: 'allowance', date: lastFridayDate(targetYear, mo), amount: amt, category: MA, notes: desc, sheet: sheetName });
         }
@@ -382,8 +410,8 @@
   const bb = (d, a) => inc(d, a, BB, 'Cash on Hand - Beginning Balance');
   const allow = (d, a) => inc(d, a, AL, 'Monthly allowance from church', 'allowance');
   bb('2026-01-01', 3583); inc('2026-01-23', 290, YN, YN); inc('2026-01-30', 165, YN, YN); inc('2026-01-25', 176, JF, JF); exp('2026-01-30', 500, 'Pansit', 'general', 'Food');
-  bb('2026-02-01', 3715); inc('2026-02-06', 100, YN, YN); inc('2026-02-13', 104, YN, YN); inc('2026-02-20', 90, YN, YN); inc('2026-02-27', 75, YN, YN); inc('2026-02-22', 170, JF, JF); allow('2026-02-01', 1000); exp('2026-02-27', 500, 'Less expenses', 'allowance');
-  bb('2026-03-01', 3754); inc('2026-03-06', 270, YN, YN); inc('2026-03-20', 170, YN, YN); inc('2026-03-29', 414, JF, JF); allow('2026-03-01', 1000); exp('2026-03-27', 480, 'Less expenses', 'allowance'); exp('2026-03-27', 520, 'Less expenses', 'allowance');
+  bb('2026-02-01', 3715); inc('2026-02-06', 100, YN, YN); inc('2026-02-13', 104, YN, YN); inc('2026-02-20', 90, YN, YN); inc('2026-02-27', 75, YN, YN); inc('2026-02-22', 170, JF, JF); exp('2026-02-27', 500, 'Expense', 'general', 'Other'); allow('2026-02-01', 1000); exp('2026-02-27', 500, 'Less expenses', 'allowance');
+  bb('2026-03-01', 3754); inc('2026-03-06', 270, YN, YN); inc('2026-03-20', 170, YN, YN); inc('2026-03-29', 414, JF, JF); allow('2026-03-01', 1000); exp('2026-03-27', 480, 'Less expenses', 'allowance');
   bb('2026-04-01', 4608); inc('2026-04-10', 370, YN, YN); inc('2026-04-17', 275, YN, YN); inc('2026-04-24', 208, YN, YN); inc('2026-04-26', 220, JF, JF); exp('2026-04-26', 1568, 'Church Baptism - pansit/softdrinks', 'general', 'Food'); exp('2026-04-26', 2000, 'Church project', 'general', 'Other'); allow('2026-04-01', 1000); exp('2026-04-24', 820, 'Pansit', 'allowance'); exp('2026-04-24', 138, 'White linen', 'allowance');
   bb('2026-05-01', 2113);
   bb('2026-06-01', 2113); inc('2026-06-19', 230, YN, YN); inc('2026-06-26', 215, YN, YN); exp('2026-06-26', 200, 'White fabric', 'general', 'Materials'); exp('2026-06-26', 400, 'Snacks', 'general', 'Food'); allow('2026-06-01', 1000); exp('2026-06-26', 350, 'Less expenses', 'allowance'); exp('2026-06-26', 239, 'Less expenses', 'allowance');
@@ -392,6 +420,7 @@
   bb('2026-09-01', 2440); inc('2026-09-04', 62, YN, YN); inc('2026-09-11', 92, YN, YN); allow('2026-09-01', 1000); exp('2026-09-25', 250, 'Less expenses', 'allowance');
   allow('2026-10-01', 1000); exp('2026-10-02', 600, 'Less expenses', 'allowance'); exp('2026-10-09', 304, 'Less expenses', 'allowance');
   allow('2026-11-01', 1000); exp('2026-11-27', 831, 'Joint Lunch', 'allowance');
+  allow('2026-12-01', 1000);
   window.EXCEL_IMPORT_ENTRIES = E;
 
   /* ---------- Interactive Import Excel Modal ---------- */
